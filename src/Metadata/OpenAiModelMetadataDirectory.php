@@ -77,7 +77,6 @@ class OpenAiModelMetadataDirectory extends AbstractOpenAiCompatibleModelMetadata
             new SupportedOption(OptionEnum::systemInstruction()),
             new SupportedOption(OptionEnum::candidateCount()),
             new SupportedOption(OptionEnum::maxTokens()),
-            new SupportedOption(OptionEnum::temperature()),
             new SupportedOption(OptionEnum::topP()),
             new SupportedOption(OptionEnum::stopSequences()),
             new SupportedOption(OptionEnum::presencePenalty()),
@@ -91,10 +90,23 @@ class OpenAiModelMetadataDirectory extends AbstractOpenAiCompatibleModelMetadata
             new SupportedOption(OptionEnum::customOptions()),
         ];
         $gptOptions = array_merge($gptBaseOptions, [
+            new SupportedOption(OptionEnum::temperature()),
+            new SupportedOption(OptionEnum::inputModalities(), [[ModalityEnum::text()]]),
+            new SupportedOption(OptionEnum::outputModalities(), [[ModalityEnum::text()]]),
+        ]);
+        $gptReasoningOptions = array_merge($gptBaseOptions, [
             new SupportedOption(OptionEnum::inputModalities(), [[ModalityEnum::text()]]),
             new SupportedOption(OptionEnum::outputModalities(), [[ModalityEnum::text()]]),
         ]);
         $gptMultimodalInputOptions = array_merge($gptBaseOptions, [
+            new SupportedOption(OptionEnum::temperature()),
+            new SupportedOption(
+                OptionEnum::inputModalities(),
+                $allModalityCombinationsWithText
+            ),
+            new SupportedOption(OptionEnum::outputModalities(), [[ModalityEnum::text()]]),
+        ]);
+        $gptReasoningMultimodalInputOptions = array_merge($gptBaseOptions, [
             new SupportedOption(
                 OptionEnum::inputModalities(),
                 $allModalityCombinationsWithText
@@ -102,6 +114,7 @@ class OpenAiModelMetadataDirectory extends AbstractOpenAiCompatibleModelMetadata
             new SupportedOption(OptionEnum::outputModalities(), [[ModalityEnum::text()]]),
         ]);
         $gptMultimodalSpeechOutputOptions = array_merge($gptBaseOptions, [
+            new SupportedOption(OptionEnum::temperature()),
             new SupportedOption(
                 OptionEnum::inputModalities(),
                 [
@@ -258,10 +271,12 @@ class OpenAiModelMetadataDirectory extends AbstractOpenAiCompatibleModelMetadata
                                 $modelOptions = $gptMultimodalSpeechOutputOptions;
                             } elseif (str_contains($modelId, '-search')) {
                                 $modelOptions = $gptSearchOptions;
+                            } elseif (self::isReasoningModel($modelId)) {
+                                $modelOptions = $gptReasoningMultimodalInputOptions;
                             }
                         } elseif (!str_contains($modelId, '-audio')) {
                             $modelCaps = $gptCapabilities;
-                            $modelOptions = $gptOptions;
+                            $modelOptions = self::isReasoningModel($modelId) ? $gptReasoningOptions : $gptOptions;
                         } else {
                             $modelCaps = [];
                             $modelOptions = [];
@@ -301,6 +316,19 @@ class OpenAiModelMetadataDirectory extends AbstractOpenAiCompatibleModelMetadata
             '/^(codex-mini-latest|gpt-4-turbo|gpt-4o|gpt-4\.1|gpt-5(?:\.\d+)?|o1|o3|o4)/',
             $modelId
         );
+    }
+
+    /**
+     * Checks whether an OpenAI text generation model is a reasoning model.
+     *
+     * @since n.e.x.t
+     *
+     * @param string $modelId The model ID.
+     * @return bool True if the model is a reasoning model, false otherwise.
+     */
+    private static function isReasoningModel(string $modelId): bool
+    {
+        return (bool) preg_match('/^(codex-mini-latest|gpt-5(?:\.\d+)?|o1|o3|o4)/', $modelId);
     }
 
     /**
