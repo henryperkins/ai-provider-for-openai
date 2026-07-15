@@ -321,14 +321,17 @@ class OpenAiModelMetadataDirectory extends AbstractOpenAiCompatibleModelMetadata
     /**
      * Checks whether an OpenAI text generation model is a reasoning model.
      *
-     * @since n.e.x.t
+     * @since 1.0.4
      *
      * @param string $modelId The model ID.
      * @return bool True if the model is a reasoning model, false otherwise.
      */
     private static function isReasoningModel(string $modelId): bool
     {
-        return (bool) preg_match('/^(codex-mini-latest|gpt-5(?:\.\d+)?|o1|o3|o4)/', $modelId);
+        return (bool) preg_match(
+            '/^(?:codex-mini-latest|gpt-5(?:\.\d+)?|o1|o3|o4)(?:-|$)/',
+            $modelId
+        );
     }
 
     /**
