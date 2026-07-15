@@ -321,6 +321,8 @@ class OpenAiModelMetadataDirectory extends AbstractOpenAiCompatibleModelMetadata
     /**
      * Checks whether an OpenAI text generation model is a reasoning model.
      *
+     * Reasoning models use the Codex, versioned GPT-5, or o-series model ID prefixes.
+     *
      * @since 1.0.4
      *
      * @param string $modelId The model ID.
