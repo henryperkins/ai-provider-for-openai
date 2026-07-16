@@ -35,14 +35,14 @@ class OpenAiModelMetadataDirectory extends AbstractOpenAiCompatibleModelMetadata
      * Reasoning models (codex-mini-latest, the versioned GPT-5 family, and the o-series) do not
      * accept the `temperature` sampling option, so they must be classified separately from the
      * standard GPT models. The trailing `(?:-|$)` prevents partial matches such as `gpt-5x`, while
-     * `o\d+` matches the entire numeric o-series so new families (e.g. `o5`) are covered
+     * `o[1-9]\d*` matches the entire numeric o-series so new families (e.g. `o5`) are covered
      * automatically. New reasoning families should be added here as they are released.
      *
      * @since 1.0.4
      *
      * @var string
      */
-    private const REASONING_MODEL_ID_PATTERN = '/^(?:codex-mini-latest|gpt-5(?:\.\d+)?|o\d+)(?:-|$)/';
+    private const REASONING_MODEL_ID_PATTERN = '/^(?:codex-mini-latest|gpt-5(?:\.\d+)?|o[1-9]\d*)(?:-|$)/';
 
     /**
      * {@inheritDoc}
