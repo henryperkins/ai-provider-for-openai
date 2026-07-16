@@ -30,6 +30,21 @@ use WordPress\OpenAiAiProvider\Provider\OpenAiProvider;
 class OpenAiModelMetadataDirectory extends AbstractOpenAiCompatibleModelMetadataDirectory
 {
     /**
+     * Regular expression matching the model ID prefixes of OpenAI reasoning models.
+     *
+     * Reasoning models (codex-mini-latest, the versioned GPT-5 family, and the o-series) do not
+     * accept the `temperature` sampling option, so they must be classified separately from the
+     * standard GPT models. The trailing `(?:-|$)` prevents partial matches such as `gpt-5x`, while
+     * `o\d+` matches the entire numeric o-series so new families (e.g. `o5`) are covered
+     * automatically. New reasoning families should be added here as they are released.
+     *
+     * @since 1.0.4
+     *
+     * @var string
+     */
+    private const REASONING_MODEL_ID_PATTERN = '/^(?:codex-mini-latest|gpt-5(?:\.\d+)?|o\d+)(?:-|$)/';
+
+    /**
      * {@inheritDoc}
      *
      * @since 1.0.0
@@ -323,7 +338,9 @@ class OpenAiModelMetadataDirectory extends AbstractOpenAiCompatibleModelMetadata
     /**
      * Checks whether an OpenAI text generation model is a reasoning model.
      *
-     * Reasoning models include codex-mini-latest and use versioned GPT-5 or o-series model ID prefixes.
+     * Reasoning models include codex-mini-latest, the versioned GPT-5 family (e.g. `gpt-5`,
+     * `gpt-5.5`), and the o-series (e.g. `o1`, `o3`, `o4`). These models do not accept the
+     * `temperature` option and must therefore not advertise support for it.
      *
      * @since 1.0.4
      *
@@ -332,10 +349,7 @@ class OpenAiModelMetadataDirectory extends AbstractOpenAiCompatibleModelMetadata
      */
     private static function isReasoningModel(string $modelId): bool
     {
-        return (bool) preg_match(
-            '/^(?:codex-mini-latest|gpt-5(?:\.\d+)?|o1|o3|o4)(?:-|$)/',
-            $modelId
-        );
+        return (bool) preg_match(self::REASONING_MODEL_ID_PATTERN, $modelId);
     }
 
     /**
