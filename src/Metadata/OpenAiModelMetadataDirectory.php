@@ -210,7 +210,9 @@ class OpenAiModelMetadataDirectory extends AbstractOpenAiCompatibleModelMetadata
                 static function (array $modelData) use (
                     $gptCapabilities,
                     $gptOptions,
+                    $gptReasoningOptions,
                     $gptMultimodalInputOptions,
+                    $gptReasoningMultimodalInputOptions,
                     $gptMultimodalSpeechOutputOptions,
                     $gptSearchOptions,
                     $imageCapabilities,
