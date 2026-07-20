@@ -79,6 +79,7 @@ class OpenAiModelMetadataDirectoryTest extends TestCase
             'gpt-5 (reasoning always enabled)' => ['gpt-5', false],
             'gpt-5-mini (reasoning always enabled)' => ['gpt-5-mini', false],
             'gpt-5.1 (reasoning always enabled)' => ['gpt-5.1', false],
+            'gpt-5.5 (default reasoning enabled)' => ['gpt-5.5', false],
             'gpt-5.2 (default reasoning effort none)' => ['gpt-5.2', true],
             'gpt-5.2 dated snapshot' => ['gpt-5.2-2026-04-14', true],
             'gpt-5.4 (default reasoning effort none)' => ['gpt-5.4', true],

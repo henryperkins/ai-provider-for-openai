@@ -31,9 +31,20 @@ use WordPress\OpenAiAiProvider\Provider\OpenAiProvider;
  *
  * @since 1.0.0
  *
+ * @phpstan-type LogprobTokenData array{
+ *     token: string,
+ *     logprob: float,
+ *     bytes?: list<int>
+ * }
+ * @phpstan-type LogprobsData array{
+ *     tokens?: list<string>,
+ *     token_logprobs?: list<float>,
+ *     top_logprobs?: list<list<LogprobTokenData>>
+ * }
  * @phpstan-type OutputContentData array{
  *     type: string,
  *     text?: string,
+ *     logprobs?: LogprobsData,
  *     call_id?: string,
  *     name?: string,
  *     arguments?: string
@@ -130,6 +141,37 @@ class OpenAiTextGenerationModel extends AbstractApiBasedModel implements TextGen
 
         // Note: OpenAI does not support top_k parameter.
 
+        $logprobs = $config->getLogprobs();
+        $topLogprobs = $config->getTopLogprobs();
+
+        /*
+         * Reject the contradictory combination of logprobs=false with a non-null topLogprobs.
+         * The topLogprobs option controls how many candidate tokens per position are included
+         * in the log-probability output; requesting those candidates while explicitly disabling
+         * log-probability output is internally inconsistent and would produce no useful data.
+         */
+        if ($logprobs === false && $topLogprobs !== null) {
+            throw new InvalidArgumentException(
+                'The "topLogprobs" option requires log probabilities to be enabled. '
+                    . 'Set "logprobs" to true or omit it when specifying "topLogprobs".'
+            );
+        }
+
+        if ($topLogprobs !== null) {
+            $params['top_logprobs'] = $topLogprobs;
+        }
+
+        /*
+         * Collect the native `include` entries required by the configured options.
+         * When the caller requests log probabilities (either via logprobs=true or by specifying
+         * topLogprobs), the Responses API requires `message.output_text.logprobs` in the
+         * `include` array to actually return the data.
+         */
+        $nativeIncludes = [];
+        if ($logprobs === true || $topLogprobs !== null) {
+            $nativeIncludes[] = 'message.output_text.logprobs';
+        }
+
         $outputMimeType = $config->getOutputMimeType();
         $outputSchema = $config->getOutputSchema();
         if ($outputMimeType === 'application/json' && $outputSchema) {
@@ -155,10 +197,23 @@ class OpenAiTextGenerationModel extends AbstractApiBasedModel implements TextGen
         }
 
         /*
+         * Collect any custom `include` values before the generic conflict check so they can be
+         * merged with the native entries rather than rejected as a duplicate key.
+         */
+        $customIncludes = isset($customOptions['include']) && is_array($customOptions['include'])
+            ? $customOptions['include']
+            : [];
+
+        /*
          * Any custom options are added to the parameters as well.
          * This allows developers to pass other options that may be more niche or not yet supported by the SDK.
+         * The `include` key is handled separately above to allow merging with native entries.
          */
         foreach ($customOptions as $key => $value) {
+            if ($key === 'include') {
+                // Handled via $customIncludes below.
+                continue;
+            }
             if (isset($params[$key])) {
                 throw new InvalidArgumentException(
                     sprintf(
@@ -168,6 +223,17 @@ class OpenAiTextGenerationModel extends AbstractApiBasedModel implements TextGen
                 );
             }
             $params[$key] = $value;
+        }
+
+        /*
+         * Merge the native include entries with any caller-supplied ones, deduplicating the result.
+         * This allows combining built-in features (e.g. logprobs) with other valid include values
+         * such as `reasoning.encrypted_content`, `file_search_call.results`, or
+         * `web_search_call.action.sources`.
+         */
+        $allIncludes = array_values(array_unique(array_merge($nativeIncludes, $customIncludes)));
+        if ($allIncludes) {
+            $params['include'] = $allIncludes;
         }
 
         $this->validateSamplingParamsForReasoningEffort($params);
@@ -549,6 +615,38 @@ class OpenAiTextGenerationModel extends AbstractApiBasedModel implements TextGen
         // Use any other data from the response as provider-specific response metadata.
         $additionalData = $responseData;
         unset($additionalData['id'], $additionalData['output'], $additionalData['usage']);
+
+        /*
+         * Collect log probabilities from all output_text content items and expose them via
+         * additionalData['logprobs']. The raw `output` array is removed above because it
+         * contains redundant data, but any logprob arrays inside it must not be silently
+         * discarded: callers that requested logprobs need to be able to retrieve them.
+         *
+         * Each entry in additionalData['logprobs'] corresponds to one output_text content
+         * item (preserving document order) and may contain `tokens`, `token_logprobs`, and
+         * `top_logprobs` sub-keys as returned by the OpenAI Responses API.
+         */
+        $logprobsData = [];
+        foreach ($responseData['output'] as $outputItem) {
+            if (($outputItem['type'] ?? '') !== 'message') {
+                continue;
+            }
+            if (!isset($outputItem['content']) || !is_array($outputItem['content'])) {
+                continue;
+            }
+            foreach ($outputItem['content'] as $contentItem) {
+                if (
+                    ($contentItem['type'] ?? '') === 'output_text' &&
+                    isset($contentItem['logprobs']) &&
+                    is_array($contentItem['logprobs'])
+                ) {
+                    $logprobsData[] = $contentItem['logprobs'];
+                }
+            }
+        }
+        if ($logprobsData) {
+            $additionalData['logprobs'] = $logprobsData;
+        }
 
         return new GenerativeAiResult(
             $id,
