@@ -31,9 +31,20 @@ use WordPress\OpenAiAiProvider\Provider\OpenAiProvider;
  *
  * @since 1.0.0
  *
+ * @phpstan-type LogprobTokenData array{
+ *     token: string,
+ *     logprob: float,
+ *     bytes?: list<int>
+ * }
+ * @phpstan-type LogprobsData array{
+ *     tokens?: list<string>,
+ *     token_logprobs?: list<float>,
+ *     top_logprobs?: list<list<LogprobTokenData>>
+ * }
  * @phpstan-type OutputContentData array{
  *     type: string,
  *     text?: string,
+ *     logprobs?: LogprobsData,
  *     call_id?: string,
  *     name?: string,
  *     arguments?: string
@@ -130,6 +141,37 @@ class OpenAiTextGenerationModel extends AbstractApiBasedModel implements TextGen
 
         // Note: OpenAI does not support top_k parameter.
 
+        $logprobs = $config->getLogprobs();
+        $topLogprobs = $config->getTopLogprobs();
+
+        /*
+         * Reject the contradictory combination of logprobs=false with a non-null topLogprobs.
+         * The topLogprobs option controls how many candidate tokens per position are included
+         * in the log-probability output; requesting those candidates while explicitly disabling
+         * log-probability output is internally inconsistent and would produce no useful data.
+         */
+        if ($logprobs === false && $topLogprobs !== null) {
+            throw new InvalidArgumentException(
+                'The "topLogprobs" option requires log probabilities to be enabled. '
+                    . 'Set "logprobs" to true or omit it when specifying "topLogprobs".'
+            );
+        }
+
+        if ($topLogprobs !== null) {
+            $params['top_logprobs'] = $topLogprobs;
+        }
+
+        /*
+         * Collect the native `include` entries required by the configured options.
+         * When the caller requests log probabilities (either via logprobs=true or by specifying
+         * topLogprobs), the Responses API requires `message.output_text.logprobs` in the
+         * `include` array to actually return the data.
+         */
+        $nativeIncludes = [];
+        if ($logprobs === true || $topLogprobs !== null) {
+            $nativeIncludes[] = 'message.output_text.logprobs';
+        }
+
         $outputMimeType = $config->getOutputMimeType();
         $outputSchema = $config->getOutputSchema();
         if ($outputMimeType === 'application/json' && $outputSchema) {
@@ -155,10 +197,23 @@ class OpenAiTextGenerationModel extends AbstractApiBasedModel implements TextGen
         }
 
         /*
+         * Collect any custom `include` values before the generic conflict check so they can be
+         * merged with the native entries rather than rejected as a duplicate key.
+         */
+        $customIncludes = isset($customOptions['include']) && is_array($customOptions['include'])
+            ? $customOptions['include']
+            : [];
+
+        /*
          * Any custom options are added to the parameters as well.
          * This allows developers to pass other options that may be more niche or not yet supported by the SDK.
+         * The `include` key is handled separately above to allow merging with native entries.
          */
         foreach ($customOptions as $key => $value) {
+            if ($key === 'include') {
+                // Handled via $customIncludes below.
+                continue;
+            }
             if (isset($params[$key])) {
                 throw new InvalidArgumentException(
                     sprintf(
@@ -170,7 +225,65 @@ class OpenAiTextGenerationModel extends AbstractApiBasedModel implements TextGen
             $params[$key] = $value;
         }
 
+        /*
+         * Merge the native include entries with any caller-supplied ones, deduplicating the result.
+         * This allows combining built-in features (e.g. logprobs) with other valid include values
+         * such as `reasoning.encrypted_content`, `file_search_call.results`, or
+         * `web_search_call.action.sources`.
+         */
+        $allIncludes = array_values(array_unique(array_merge($nativeIncludes, $customIncludes)));
+        if ($allIncludes) {
+            $params['include'] = $allIncludes;
+        }
+
+        $this->validateSamplingParamsForReasoningEffort($params);
+
         return $params;
+    }
+
+    /**
+     * Validates that sampling parameters are not combined with an explicitly enabled reasoning effort.
+     *
+     * The model metadata advertises support for `temperature`, `top_p`, and `top_logprobs` for
+     * reasoning models that run with `reasoning.effort` set to `none` by default (e.g. `gpt-5.2`
+     * and `gpt-5.4`), because the options apply in that default mode. The OpenAI API rejects
+     * these parameters as soon as reasoning is enabled, which the metadata cannot express
+     * conditionally. Since a reasoning effort can only be requested via the `reasoning` custom
+     * option, that combination is caught here before the API request is sent.
+     *
+     * @since 1.0.4
+     *
+     * @param array<string, mixed> $params The prepared parameters for the API request.
+     * @return void
+     * @throws InvalidArgumentException If sampling parameters are combined with an enabled reasoning effort.
+     */
+    protected function validateSamplingParamsForReasoningEffort(array $params): void
+    {
+        $reasoning = $params['reasoning'] ?? null;
+        if (!is_array($reasoning)) {
+            return;
+        }
+
+        $effort = $reasoning['effort'] ?? null;
+        if (!is_string($effort) || $effort === 'none') {
+            return;
+        }
+
+        $samplingParams = array_intersect(['temperature', 'top_p', 'top_logprobs'], array_keys($params));
+        if (!$samplingParams) {
+            return;
+        }
+
+        throw new InvalidArgumentException(
+            sprintf(
+                'The parameter(s) "%s" cannot be combined with reasoning effort "%s" for model "%s". '
+                    . 'OpenAI models only support temperature, top_p, and logprobs when the reasoning effort '
+                    . 'is "none".',
+                implode('", "', $samplingParams),
+                $effort,
+                $this->metadata()->getId()
+            )
+        );
     }
 
     /**
@@ -502,6 +615,38 @@ class OpenAiTextGenerationModel extends AbstractApiBasedModel implements TextGen
         // Use any other data from the response as provider-specific response metadata.
         $additionalData = $responseData;
         unset($additionalData['id'], $additionalData['output'], $additionalData['usage']);
+
+        /*
+         * Collect log probabilities from all output_text content items and expose them via
+         * additionalData['logprobs']. The raw `output` array is removed above because it
+         * contains redundant data, but any logprob arrays inside it must not be silently
+         * discarded: callers that requested logprobs need to be able to retrieve them.
+         *
+         * Each entry in additionalData['logprobs'] corresponds to one output_text content
+         * item (preserving document order) and may contain `tokens`, `token_logprobs`, and
+         * `top_logprobs` sub-keys as returned by the OpenAI Responses API.
+         */
+        $logprobsData = [];
+        foreach ($responseData['output'] as $outputItem) {
+            if (($outputItem['type'] ?? '') !== 'message') {
+                continue;
+            }
+            if (!isset($outputItem['content']) || !is_array($outputItem['content'])) {
+                continue;
+            }
+            foreach ($outputItem['content'] as $contentItem) {
+                if (
+                    ($contentItem['type'] ?? '') === 'output_text' &&
+                    isset($contentItem['logprobs']) &&
+                    is_array($contentItem['logprobs'])
+                ) {
+                    $logprobsData[] = $contentItem['logprobs'];
+                }
+            }
+        }
+        if ($logprobsData) {
+            $additionalData['logprobs'] = $logprobsData;
+        }
 
         return new GenerativeAiResult(
             $id,
