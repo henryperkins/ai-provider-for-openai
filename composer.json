@@ -67,10 +67,5 @@
         "phpcs": "phpcs",
         "phpstan": "phpstan analyze --memory-limit=256M",
         "test": "phpunit"
-    },
-    "repositories": [{
-        "name": "local-sdk",
-        "type": "vcs",
-        "url": "http://localhost:26831/WordPress/php-ai-client.git"
-    }]
+    }
 }
